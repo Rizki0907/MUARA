@@ -84,3 +84,11 @@
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(113, 113, 122, 0.55);
 }
+
+.gmap-road-tiles .leaflet-tile-pane {
+  filter: saturate(0.92) contrast(0.98) brightness(1.02);
+}
+
+.gmap-dark-tiles .leaflet-tile-pane {
+  filter: invert(100%) hue-rotate(180deg) brightness(94%) contrast(90%) saturate(0.82);
+}

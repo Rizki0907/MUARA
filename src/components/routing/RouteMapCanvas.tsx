@@ -31,8 +31,8 @@ const TILE_LAYERS: Record<
   { url: string; attribution: string; label: string }
 > = {
   road: {
-    url: 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
-    attribution: '&copy; OpenStreetMap &copy; CARTO',
+    url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
+    attribution: '&copy; Esri · OpenStreetMap Contributors',
     label: 'Peta Jalan',
   },
   satellite: {
@@ -41,8 +41,8 @@ const TILE_LAYERS: Record<
     label: 'Satelit',
   },
   dark: {
-    url: 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
-    attribution: '&copy; OpenStreetMap &copy; CARTO',
+    url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+    attribution: '&copy; OpenStreetMap Contributors',
     label: 'Gelap',
   },
 };
@@ -471,7 +471,13 @@ export function RouteMapCanvas({
   }, [progress, activeRoadPath]);
 
   return (
-    <div className="relative w-full h-[360px] sm:h-[420px] bg-[var(--bg-canvas)]">
+    <div
+      className={cn(
+        'relative w-full h-[360px] sm:h-[420px] bg-[var(--bg-canvas)]',
+        layerStyle === 'road' && 'gmap-road-tiles',
+        layerStyle === 'dark' && 'gmap-dark-tiles'
+      )}
+    >
       <div ref={containerRef} className="w-full h-full z-0" />
 
       {/* Google Maps-style Floating Layer Switcher (Top Right) */}
