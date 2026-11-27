@@ -18,6 +18,12 @@
     --accent-blue: #004c97;
     --accent-green: #147a3a;
     --accent-red: #c41d1d;
+    --gmap-route-outer: #174ea6;
+    --gmap-route-inner: #4285f4;
+    --gmap-route-return: #1e8e3e;
+    --gmap-route-traffic: #ea4335;
+    --gmap-route-amber: #fbbc04;
+    --gmap-route-alt: #5f6368;
   }
 
   .dark {

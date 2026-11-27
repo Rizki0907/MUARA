@@ -15,6 +15,7 @@ import { allSpbus, tbbmHubs } from '../../data';
 import type { CvrptwRoute, SpbuStation, TbbmHub } from '../../types/muara';
 import { cn } from '../../utils/cn';
 import { Badge } from '../ui/Badge';
+import { RouteMapCanvas } from './RouteMapCanvas';
 
 interface RouteOptimizationSimulatorProps {
   routes: CvrptwRoute[];
@@ -38,10 +39,6 @@ function haversineKm(lat1: number, lon1: number, lat2: number, lon2: number): nu
       Math.sin(dLon / 2) *
       Math.sin(dLon / 2);
   return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-}
-
-function lerp(a: number, b: number, t: number): number {
-  return a + (b - a) * t;
 }
 
 export function RouteOptimizationSimulator({
@@ -225,129 +222,31 @@ export function RouteOptimizationSimulator({
     };
   }, [route, activeTbbm, primaryTbbm, backupTbbm, useBackupTbbm, stops, effectivePenaltyPct, ragApproved]);
 
-  // SVG viewport projection for active TBBM, backup TBBM, stops, and nearby context SPBUs
-  const mapGeometry = useMemo(() => {
-    if (!activeTbbm || stops.length === 0) return null;
-
-    const points: { lat: number; lon: number }[] = [
+  // Context SPBUs within corridor bounds around active TBBM & target stops
+  const contextSpbus = useMemo(() => {
+    if (!activeTbbm || stops.length === 0) return [];
+    const pts = [
       { lat: activeTbbm.lat, lon: activeTbbm.lon },
       ...stops.map((s) => ({ lat: s.lat, lon: s.lon })),
     ];
-    if (primaryTbbm && useBackupTbbm) {
-      points.push({ lat: primaryTbbm.lat, lon: primaryTbbm.lon });
-    }
-
-    const lats = points.map((p) => p.lat);
-    const lons = points.map((p) => p.lon);
-    const minLat = Math.min(...lats);
-    const maxLat = Math.max(...lats);
-    const minLon = Math.min(...lons);
-    const maxLon = Math.max(...lons);
-
-    const padLat = Math.max(0.06, (maxLat - minLat) * 0.28);
-    const padLon = Math.max(0.08, (maxLon - minLon) * 0.25);
-
-    const viewMinLat = minLat - padLat;
-    const viewMaxLat = maxLat + padLat;
-    const viewMinLon = minLon - padLon;
-    const viewMaxLon = maxLon + padLon;
-
-    const W = 720;
-    const H = 370;
-
-    const project = (lat: number, lon: number) => ({
-      x: 42 + ((lon - viewMinLon) / Math.max(0.001, viewMaxLon - viewMinLon)) * (W - 84),
-      y: H - 40 - ((lat - viewMinLat) / Math.max(0.001, viewMaxLat - viewMinLat)) * (H - 80),
-    });
-
-    const tbbmPt = project(activeTbbm.lat, activeTbbm.lon);
-    const primaryPt = primaryTbbm ? project(primaryTbbm.lat, primaryTbbm.lon) : tbbmPt;
-    const stopPts = stops.map((s) => ({ station: s, ...project(s.lat, s.lon) }));
-
-    // Context SPBUs within bounding box (max 36 for clean visual hierarchy)
+    const minLat = Math.min(...pts.map((p) => p.lat)) - 0.08;
+    const maxLat = Math.max(...pts.map((p) => p.lat)) + 0.08;
+    const minLon = Math.min(...pts.map((p) => p.lon)) - 0.08;
+    const maxLon = Math.max(...pts.map((p) => p.lon)) + 0.08;
     const stopIds = new Set(stops.map((s) => s.id));
-    const contextPts = allSpbus
+    return allSpbus
       .filter(
         (s) =>
           !stopIds.has(s.id) &&
-          s.lat >= viewMinLat &&
-          s.lat <= viewMaxLat &&
-          s.lon >= viewMinLon &&
-          s.lon <= viewMaxLon
+          s.lat >= minLat &&
+          s.lat <= maxLat &&
+          s.lon >= minLon &&
+          s.lon <= maxLon
       )
-      .slice(0, 36)
-      .map((s) => ({ id: s.id, iso: s.iso, ...project(s.lat, s.lon) }));
+      .slice(0, 42);
+  }, [activeTbbm, stops]);
 
-    // CVRPTW loop waypoints: TBBM -> Stop 1 -> Stop 2 ... -> TBBM
-    const loopPts = [tbbmPt, ...stopPts.map((p) => ({ x: p.x, y: p.y })), tbbmPt];
-
-    // Add slight road-like curvature midpoint if ragApproved detour is active
-    const detourOffset = ragApproved || manualCongestionPct > 0 ? 22 : 0;
-
-    // Interpolate truck position along loopPts based on `progress` (0..1)
-    const segLengths: number[] = [];
-    let totalLen = 0;
-    for (let i = 0; i < loopPts.length - 1; i++) {
-      const dx = loopPts[i + 1].x - loopPts[i].x;
-      const dy = loopPts[i + 1].y - loopPts[i].y;
-      const d = Math.hypot(dx, dy);
-      segLengths.push(d);
-      totalLen += d;
-    }
-
-    let truckPos = { x: tbbmPt.x, y: tbbmPt.y };
-    let activeLegIdx = 0;
-    if (totalLen > 0) {
-      let target = progress * totalLen;
-      for (let i = 0; i < segLengths.length; i++) {
-        if (target <= segLengths[i] || i === segLengths.length - 1) {
-          const t = segLengths[i] > 0 ? Math.min(1, target / segLengths[i]) : 0;
-          activeLegIdx = i;
-          // Quadratic curve if leg 0 has detour
-          if (i === 0 && detourOffset > 0) {
-            const p0 = loopPts[0];
-            const p2 = loopPts[1];
-            const mx = (p0.x + p2.x) / 2;
-            const my = (p0.y + p2.y) / 2 - detourOffset * 1.4;
-            const u = 1 - t;
-            truckPos = {
-              x: u * u * p0.x + 2 * u * t * mx + t * t * p2.x,
-              y: u * u * p0.y + 2 * u * t * my + t * t * p2.y,
-            };
-          } else {
-            truckPos = {
-              x: lerp(loopPts[i].x, loopPts[i + 1].x, t),
-              y: lerp(loopPts[i].y, loopPts[i + 1].y, t),
-            };
-          }
-          break;
-        }
-        target -= segLengths[i];
-      }
-    }
-
-    // Hazard point on midpoint of primary leg 0
-    const hazardPt = {
-      x: (primaryPt.x + stopPts[0].x) / 2,
-      y: (primaryPt.y + stopPts[0].y) / 2 + 8,
-    };
-
-    return {
-      W,
-      H,
-      tbbmPt,
-      primaryPt,
-      stopPts,
-      contextPts,
-      loopPts,
-      truckPos,
-      activeLegIdx,
-      detourOffset,
-      hazardPt,
-    };
-  }, [activeTbbm, primaryTbbm, useBackupTbbm, stops, progress, ragApproved, manualCongestionPct]);
-
-  if (!route || !simMetrics || !mapGeometry || !activeTbbm) return null;
+  if (!route || !simMetrics || !activeTbbm) return null;
 
   const shiftRatioPct = Math.min(100, (simMetrics.totalShiftHr / 9.5) * 100);
   const hsseLimitPct = (8.0 / 9.5) * 100;
@@ -464,229 +363,39 @@ export function RouteOptimizationSimulator({
               </div>
             </div>
 
-            {/* SVG Spatial Route Stage */}
+            {/* Google Maps-style Interactive Leaflet + OSRM Route Stage */}
             <div className="relative bg-[var(--bg-canvas)]">
-              <svg
-                viewBox={`0 0 ${mapGeometry.W} ${mapGeometry.H}`}
-                className="w-full h-[330px] sm:h-[370px] block select-none"
-                role="img"
-                aria-label={`Simulasi rute ${route.route_id} dari ${activeTbbm.name}`}
-              >
-                {/* Subtle Coordinate Grid */}
-                <defs>
-                  <pattern id="route-grid" width="40" height="40" patternUnits="userSpaceOnUse">
-                    <path
-                      d="M 40 0 L 0 0 0 40"
-                      fill="none"
-                      stroke="var(--border-hairline)"
-                      strokeWidth="0.7"
-                      strokeDasharray="2 3"
-                    />
-                  </pattern>
-                </defs>
-                <rect width={mapGeometry.W} height={mapGeometry.H} fill="url(#route-grid)" />
-
-                {/* Background Context SPBUs */}
-                {mapGeometry.contextPts.map((pt) => (
-                  <circle
-                    key={pt.id}
-                    cx={pt.x}
-                    cy={pt.y}
-                    r={pt.iso ? 3.5 : 2.5}
-                    fill={pt.iso ? 'var(--accent-red)' : 'var(--text-muted)'}
-                    opacity={pt.iso ? 0.45 : 0.25}
-                  />
-                ))}
-
-                {/* REACTIVE SINGLE-DROP LINES (Red Dashed Back-and-Forth) */}
-                {(mode === 'reactive' || mode === 'compare') &&
-                  mapGeometry.stopPts.map((sp, idx) => (
-                    <g key={`reac-${sp.station.id}`}>
-                      <line
-                        x1={mapGeometry.primaryPt.x}
-                        y1={mapGeometry.primaryPt.y + (idx === 0 ? -4 : 4)}
-                        x2={sp.x}
-                        y2={sp.y + (idx === 0 ? -4 : 4)}
-                        stroke="var(--accent-red)"
-                        strokeWidth={mode === 'reactive' ? 2.6 : 1.8}
-                        strokeDasharray="6 5"
-                        opacity={mode === 'reactive' ? 0.9 : 0.55}
-                      />
-                    </g>
-                  ))}
-
-                {/* MUARA CVRPTW MULTI-DROP CONSOLIDATED LOOP (Blue/Green Solid) */}
-                {(mode === 'cvrptw' || mode === 'compare') &&
-                  mapGeometry.loopPts.slice(0, -1).map((p0, i) => {
-                    const p1 = mapGeometry.loopPts[i + 1];
-                    const isReturn = i === mapGeometry.loopPts.length - 2;
-                    const strokeColor = isReturn ? 'var(--accent-green)' : 'var(--accent-blue)';
-                    if (i === 0 && mapGeometry.detourOffset > 0) {
-                      const mx = (p0.x + p1.x) / 2;
-                      const my = (p0.y + p1.y) / 2 - mapGeometry.detourOffset * 1.4;
-                      return (
-                        <path
-                          key={`opt-${i}`}
-                          d={`M ${p0.x} ${p0.y} Q ${mx} ${my} ${p1.x} ${p1.y}`}
-                          fill="none"
-                          stroke={strokeColor}
-                          strokeWidth={3.2}
-                          strokeLinecap="round"
-                        />
-                      );
-                    }
-                    return (
-                      <line
-                        key={`opt-${i}`}
-                        x1={p0.x}
-                        y1={p0.y}
-                        x2={p1.x}
-                        y2={p1.y}
-                        stroke={strokeColor}
-                        strokeWidth={isReturn ? 2.2 : 3.2}
-                        strokeDasharray={isReturn ? '4 4' : undefined}
-                        strokeLinecap="round"
-                      />
-                    );
-                  })}
-
-                {/* RAG / Disruption Hazard Badge on Original Leg */}
-                {(ragApproved || manualCongestionPct > 0) && (
-                  <g
-                    transform={`translate(${mapGeometry.hazardPt.x}, ${mapGeometry.hazardPt.y})`}
-                  >
-                    <circle r="11" fill="var(--accent-red)" opacity="0.18" />
-                    <circle r="6" fill="var(--accent-red)" />
-                    <text
-                      y="20"
-                      textAnchor="middle"
-                      fontSize="9.5"
-                      fontWeight="700"
-                      fill="var(--accent-red)"
-                    >
-                      Hambatan +{effectivePenaltyPct}%
-                    </text>
-                  </g>
-                )}
-
-                {/* Original TBBM ghost marker if backup TBBM active */}
-                {useBackupTbbm && primaryTbbm && (
-                  <g
-                    transform={`translate(${mapGeometry.primaryPt.x}, ${mapGeometry.primaryPt.y})`}
-                    opacity="0.45"
-                  >
-                    <polygon points="0,-9 9,7 -9,7" fill="var(--text-muted)" />
-                    <text
-                      y="19"
-                      textAnchor="middle"
-                      fontSize="9"
-                      fill="var(--text-muted)"
-                    >
-                      {primaryTbbm.tbbm_id} (Terkendala)
-                    </text>
-                  </g>
-                )}
-
-                {/* Active TBBM Hub Marker */}
-                <g transform={`translate(${mapGeometry.tbbmPt.x}, ${mapGeometry.tbbmPt.y})`}>
-                  <circle r="16" fill="var(--accent-blue)" opacity="0.14" />
-                  <polygon
-                    points="0,-11 11,9 -11,9"
-                    fill="var(--accent-blue)"
-                    stroke="var(--bg-surface)"
-                    strokeWidth="2"
-                  />
-                  <text
-                    y="-16"
-                    textAnchor="middle"
-                    fontSize="10.5"
-                    fontWeight="700"
-                    fill="var(--text-primary)"
-                  >
-                    {activeTbbm.tbbm_id} {useBackupTbbm ? '(Backup)' : '(Asal)'}
-                  </text>
-                </g>
-
-                {/* Target SPBU Stop Markers */}
-                {mapGeometry.stopPts.map((sp, idx) => {
-                  const roadConflict = activeTruckCap > sp.station.maxTrk;
-                  return (
-                    <g key={sp.station.id} transform={`translate(${sp.x}, ${sp.y})`}>
-                      <circle
-                        r="13"
-                        fill={roadConflict ? 'var(--accent-red)' : 'var(--accent-green)'}
-                        opacity="0.16"
-                      />
-                      <circle
-                        r="8.5"
-                        fill={roadConflict ? 'var(--accent-red)' : 'var(--bg-surface)'}
-                        stroke={roadConflict ? 'var(--accent-red)' : 'var(--accent-blue)'}
-                        strokeWidth="2.5"
-                      />
-                      <text
-                        y="3.5"
-                        textAnchor="middle"
-                        fontSize="9"
-                        fontWeight="700"
-                        fill={roadConflict ? '#ffffff' : 'var(--text-primary)'}
-                      >
-                        {idx + 1}
-                      </text>
-                      <text
-                        y="22"
-                        textAnchor="middle"
-                        fontSize="9.5"
-                        fontWeight="600"
-                        fill="var(--text-primary)"
-                      >
-                        {sp.station.id} ({sp.station.cap} KL)
-                      </text>
-                    </g>
-                  );
-                })}
-
-                {/* Animated Tanker Truck Marker */}
-                {(mode === 'cvrptw' || mode === 'compare') && (
-                  <g
-                    transform={`translate(${mapGeometry.truckPos.x}, ${mapGeometry.truckPos.y})`}
-                  >
-                    <circle r="11" fill="var(--accent-blue)" opacity="0.22" />
-                    <rect
-                      x="-9"
-                      y="-6"
-                      width="18"
-                      height="12"
-                      rx="3"
-                      fill="var(--accent-blue)"
-                      stroke="var(--bg-surface)"
-                      strokeWidth="1.8"
-                    />
-                    <text
-                      y="3"
-                      textAnchor="middle"
-                      fontSize="7.5"
-                      fontWeight="700"
-                      fill="#ffffff"
-                    >
-                      {activeTruckCap}
-                    </text>
-                  </g>
-                )}
-              </svg>
+              <RouteMapCanvas
+                route={route}
+                activeTbbm={activeTbbm}
+                primaryTbbm={primaryTbbm}
+                useBackupTbbm={useBackupTbbm}
+                stops={stops}
+                contextSpbus={contextSpbus}
+                mode={mode}
+                activeTruckCap={activeTruckCap}
+                progress={progress}
+                ragApproved={ragApproved}
+                manualCongestionPct={manualCongestionPct}
+                effectivePenaltyPct={effectivePenaltyPct}
+                optimizedKm={simMetrics.optimizedKm}
+                reactiveKm={simMetrics.reactiveKm}
+                totalShiftHr={simMetrics.totalShiftHr}
+              />
 
               {/* Compact Map Legend Overlay */}
               <div className="px-4 py-2 border-t border-[var(--border-hairline)] bg-[var(--bg-surface)] flex flex-wrap items-center justify-between gap-3 text-[11px] text-[var(--text-secondary)]">
                 <div className="flex flex-wrap items-center gap-4">
                   <span className="inline-flex items-center gap-1.5">
-                    <span className="w-4 h-0.5 bg-[var(--accent-blue)] inline-block" />
-                    Rute Multi-Drop CVRPTW
+                    <span className="w-4 h-1 rounded-full bg-[var(--gmap-route-inner)] border border-[var(--gmap-route-outer)] inline-block" />
+                    Rute Multi-Drop CVRPTW (OSRM)
                   </span>
                   <span className="inline-flex items-center gap-1.5">
-                    <span className="w-4 h-0.5 border-t-2 border-dashed border-[var(--accent-red)] inline-block" />
-                    Reaktif Single-Drop (Bolak-balik)
+                    <span className="w-4 h-0.5 border-t-2 border-dashed border-[var(--gmap-route-traffic)] inline-block" />
+                    Reaktif Single-Drop
                   </span>
                   <span className="inline-flex items-center gap-1.5">
-                    <span className="w-4 h-0.5 border-t-2 border-dashed border-[var(--accent-green)] inline-block" />
+                    <span className="w-4 h-0.5 border-t-2 border-dashed border-[var(--gmap-route-return)] inline-block" />
                     Kembali ke TBBM
                   </span>
                 </div>
