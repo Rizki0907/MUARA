@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
   Bot,
   CheckCircle2,
@@ -11,6 +11,7 @@ import { cvrptwRoutes, ragKnowledgeBase } from '../../data';
 import type { CvrptwRoute } from '../../types/muara';
 import { cn } from '../../utils/cn';
 import { matchRagKnowledgeBase } from '../../utils/huff';
+import { RouteOptimizationSimulator } from '../routing/RouteOptimizationSimulator';
 import { AnimatedCounter } from '../ui/AnimatedCounter';
 import { Badge } from '../ui/Badge';
 import { DataTable, type ColumnDef } from '../ui/DataTable';
@@ -35,6 +36,13 @@ export function RagRoutingView() {
   const [incidentText, setIncidentText] = useState(INCIDENT_PRESETS[0].text);
   const [approvedDocId, setApprovedDocId] = useState<string | null>(null);
   const [tbbmFilter, setTbbmFilter] = useState<string>('ALL');
+  const [selectedRouteId, setSelectedRouteId] = useState<string>(cvrptwRoutes[0]?.route_id ?? '');
+  const simulatorRef = useRef<HTMLElement | null>(null);
+
+  const handleInspectRoute = (routeId: string) => {
+    setSelectedRouteId(routeId);
+    simulatorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
 
   const ragMatches = useMemo(
     () => matchRagKnowledgeBase(incidentText, ragKnowledgeBase),
@@ -63,9 +71,18 @@ export function RagRoutingView() {
       header: 'Kode Rute',
       sortValue: (r) => r.route_id,
       render: (r) => (
-        <span className="font-mono-num font-semibold text-[var(--accent-blue)]">
+        <button
+          onClick={() => handleInspectRoute(r.route_id)}
+          className={cn(
+            'font-mono-num font-semibold text-left hover:underline',
+            selectedRouteId === r.route_id
+              ? 'text-[var(--accent-green)] underline'
+              : 'text-[var(--accent-blue)]'
+          )}
+          title="Muat rute ini ke simulator optimasi"
+        >
           {r.route_id}
-        </span>
+        </button>
       ),
     },
     {
@@ -325,8 +342,32 @@ export function RagRoutingView() {
         </div>
       </section>
 
+      {/* BAND 2.5: INTERACTIVE CVRPTW + RAG ROUTE OPTIMIZATION SIMULATOR */}
+      <section
+        ref={simulatorRef}
+        className="border-b border-[var(--border-hairline)] bg-[var(--bg-surface)] scroll-mt-16"
+      >
+        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 py-12 space-y-6">
+          <EditorialHeader
+            eyebrow="Simulator Optimasi Rute Armada (CVRPTW)"
+            title="Uji Banding Rute Multi-Drop MUARA vs Pengiriman Darurat Reaktif"
+            description="Pilih rute dari 7 TBBM, ubah kapasitas kompartemen 8 KL, simulasikan kemacetan atau aktifkan alih suplai lintas TBBM untuk melihat perubahan jarak, emisi, dan kepatuhan shift sopir <= 8 jam secara langsung."
+            accent="green"
+          />
+
+          <RouteOptimizationSimulator
+            routes={cvrptwRoutes}
+            selectedRouteId={selectedRouteId}
+            onSelectRouteId={setSelectedRouteId}
+            ragApproved={isApproved}
+            ragPenaltyPhi={topMatch?.phiRagPenalty ?? 0}
+            ragDocId={topMatch?.doc.doc_id}
+          />
+        </div>
+      </section>
+
       {/* BAND 3: CVRPTW MULTI-DROP DISPATCH SCHEDULE TABLE */}
-      <section className="bg-[var(--bg-surface)]">
+      <section className="bg-[var(--bg-canvas)]">
         <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 py-12">
           <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-6 border-b border-[var(--border-hairline)] mb-6">
             <EditorialHeader
